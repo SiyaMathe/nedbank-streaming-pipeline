@@ -101,3 +101,11 @@ def test_latest_per_key_keeps_highest_order(spark):
     )
     out = {r.k: (r.ts, r.off) for r in latest_per_key(df, "k", ["ts", "off"]).collect()}
     assert out == {"T1": (3, 2), "T2": (1, 1)}
+
+
+def test_latest_per_key_accepts_a_composite_key(spark):
+    df = spark.createDataFrame(
+        [("t", 0, 7, "a"), ("t", 0, 7, "b"), ("t", 1, 7, "c")], "topic string, part int, off int, v string"
+    )
+    out = latest_per_key(df, ["topic", "part", "off"], ["v"]).orderBy("part").collect()
+    assert [(r.part, r.v) for r in out] == [(0, "b"), (1, "c")]

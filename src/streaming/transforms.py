@@ -151,12 +151,14 @@ def to_silver(parsed: DataFrame) -> DataFrame:
 # ---------------------------------------------------------------------------
 # Dedupe
 # ---------------------------------------------------------------------------
-def latest_per_key(df: DataFrame, key: str, order_cols: Sequence[str]) -> DataFrame:
+def latest_per_key(df: DataFrame, key: str | Sequence[str], order_cols: Sequence[str]) -> DataFrame:
     """
-    Keep one row per ``key``: the greatest by ``order_cols`` (descending).
+    Keep one row per ``key`` (one column or several): the greatest by
+    ``order_cols`` (descending).
 
     Required before MERGE: if two source rows match one target row, Delta
     raises an error (redelivered messages would do exactly that).
     """
-    w = Window.partitionBy(key).orderBy(*[F.col(c).desc() for c in order_cols])
+    keys = [key] if isinstance(key, str) else list(key)
+    w = Window.partitionBy(*keys).orderBy(*[F.col(c).desc() for c in order_cols])
     return df.withColumn("_rn", F.row_number().over(w)).filter("_rn = 1").drop("_rn")

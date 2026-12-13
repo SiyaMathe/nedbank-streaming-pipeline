@@ -9,6 +9,7 @@ fixes the order of the steps and subclasses fill in the hooks:
     key_columns          what identifies a row (required)
     prepare(rows)        reshape the batch first (default: unchanged)
     order_columns        newest-first order for the per-key dedupe (default: none)
+    target_schema        columns to keep, after the dedupe (default: all)
     update_condition()   when a matched row may be replaced (default: never,
                          which makes the sink insert-only)
 
@@ -25,6 +26,7 @@ from typing import Optional, Sequence
 
 from delta.tables import DeltaTable
 from pyspark.sql import DataFrame
+from pyspark.sql.types import StructType
 
 from src.streaming.transforms import latest_per_key
 
@@ -35,6 +37,10 @@ class IdempotentMergeSink(ABC):
     #: Newest-first order for keeping one source row per key. Empty means the
     #: batch can never hold two rows for one key, so no dedupe step runs.
     order_columns: Sequence[str] = ()
+
+    #: The target table's schema. When set, the source is projected onto it
+    #: after the dedupe, so ordering columns need not be stored in the table.
+    target_schema: Optional[StructType] = None
 
     def __init__(self, path: str) -> None:
         self.path = path
@@ -67,8 +73,10 @@ class IdempotentMergeSink(ABC):
         return latest_per_key(rows, self.key_columns, self.order_columns)
 
     def write(self, rows: DataFrame, batch_id: int) -> None:
-        """The fixed algorithm: prepare, dedupe, MERGE. Subclasses override hooks, not this."""
+        """The fixed algorithm: prepare, dedupe, project, MERGE. Subclasses override hooks, not this."""
         source = self.deduplicate(self.prepare(rows))
+        if self.target_schema is not None:
+            source = source.select([f.name for f in self.target_schema])
         merge = (
             DeltaTable.forPath(rows.sparkSession, self.path)
             .alias("t")

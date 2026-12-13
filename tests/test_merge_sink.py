@@ -62,3 +62,18 @@ def test_replaying_a_batch_is_a_noop(spark, versioned):
     before = table(spark, versioned.path, ["id"])
     versioned.write(batch, 0)
     assert table(spark, versioned.path, ["id"]) == before
+
+
+@pytest.mark.spark
+def test_target_schema_drops_ordering_columns_after_the_dedupe(spark, tmp_path):
+    from pyspark.sql.types import StringType, StructField, StructType
+
+    class Projected(IdempotentMergeSink):
+        key_columns = ("id",)
+        order_columns = ("version",)
+        target_schema = StructType([StructField("id", StringType())])
+
+    path = (tmp_path / "projected").as_posix()
+    DeltaTable.create(spark).location(path).addColumn("id", "STRING").execute()
+    Projected(path).write(spark.createDataFrame([("a", 1), ("a", 2)], "id string, version int"), 0)
+    assert table(spark, path, ["id"]) == [{"id": "a"}]

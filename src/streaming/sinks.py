@@ -18,7 +18,7 @@ from pyspark.sql import functions as F
 from src.streaming.config import LakePaths
 from src.streaming.merge import IdempotentMergeSink
 from src.streaming.schemas import FRAUD_ALERTS_SCHEMA
-from src.streaming.transforms import dead_letters, latest_per_key, parse_transactions, to_silver
+from src.streaming.transforms import dead_letters, parse_transactions, to_silver
 
 logger = logging.getLogger(__name__)
 
@@ -42,21 +42,18 @@ class SilverTransactionsSink(IdempotentMergeSink):
         return SILVER_NEWER_THAN_TARGET
 
 
-def insert_fraud_alerts(alerts_path: str, events: DataFrame) -> None:
+class FraudAlertSink(IdempotentMergeSink):
     """
     One alert per high-risk transaction. Insert-only MERGE rather than append:
     a replayed batch finds the alert already there and inserts nothing.
     """
-    high_risk = latest_per_key(events.filter("is_high_risk"), "transaction_id", ["event_ts", "kafka_offset"])
-    alerts = high_risk.withColumn("alert_generated_at", F.current_timestamp()).select(
-        [f.name for f in FRAUD_ALERTS_SCHEMA]
-    )
-    (
-        DeltaTable.forPath(events.sparkSession, alerts_path).alias("t")
-        .merge(alerts.alias("s"), "t.transaction_id = s.transaction_id")
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+
+    key_columns = ("transaction_id",)
+    order_columns = ("event_ts", "kafka_offset")
+    target_schema = FRAUD_ALERTS_SCHEMA
+
+    def prepare(self, rows: DataFrame) -> DataFrame:
+        return rows.filter("is_high_risk").withColumn("alert_generated_at", F.current_timestamp())
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +134,7 @@ class TransactionBatchWriter:
         self.paths = paths
         self.dead_letter_sink = dead_letter_sink
         self.silver = SilverTransactionsSink(paths.silver_transactions)
+        self.fraud_alerts = FraudAlertSink(paths.fraud_alerts)
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
         # No batch_df.isEmpty() here: that extra scan is counted in the query's
@@ -153,7 +151,7 @@ class TransactionBatchWriter:
             n_events = events.count()
             if n_events:
                 self.silver.write(events, batch_id)
-                insert_fraud_alerts(self.paths.fraud_alerts, events)
+                self.fraud_alerts.write(events, batch_id)
             events.unpersist()
             logger.info("[silver batch %s] events=%s dead_lettered=%s", batch_id, n_events, n_bad)
         finally:

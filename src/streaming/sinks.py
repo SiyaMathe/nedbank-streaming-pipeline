@@ -2,10 +2,8 @@
 foreachBatch writers. Each one is idempotent, which is what turns Spark's
 at-least-once micro-batch replay into exactly-once table state.
 
-Why idempotency is needed: if the driver dies after MERGE commits but before
-the checkpoint records the batch as done, Spark re-runs that batch on restart.
-Kafka producers with retries also redeliver. Every write below therefore
-gives the same table whether a message is seen once or many times.
+The Delta tables are written by ``IdempotentMergeSink`` subclasses (see
+``src.streaming.merge`` for why idempotency is needed and how the template works).
 """
 
 from __future__ import annotations
@@ -18,6 +16,7 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from src.streaming.config import LakePaths
+from src.streaming.merge import IdempotentMergeSink
 from src.streaming.schemas import FRAUD_ALERTS_SCHEMA
 from src.streaming.transforms import dead_letters, latest_per_key, parse_transactions, to_silver
 
@@ -33,17 +32,14 @@ SILVER_NEWER_THAN_TARGET = (
 )
 
 
-def merge_silver_transactions(silver_path: str, events: DataFrame) -> None:
-    """Upsert the newest event per transaction_id into Silver."""
-    latest = latest_per_key(events, "transaction_id", ["event_ts", "kafka_offset"])
-    target = DeltaTable.forPath(events.sparkSession, silver_path)
-    (
-        target.alias("t")
-        .merge(latest.alias("s"), "t.transaction_id = s.transaction_id")
-        .whenMatchedUpdateAll(condition=SILVER_NEWER_THAN_TARGET)
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+class SilverTransactionsSink(IdempotentMergeSink):
+    """Latest state per transaction: the newest event per ``transaction_id`` wins."""
+
+    key_columns = ("transaction_id",)
+    order_columns = ("event_ts", "kafka_offset")
+
+    def update_condition(self) -> str:
+        return SILVER_NEWER_THAN_TARGET
 
 
 def insert_fraud_alerts(alerts_path: str, events: DataFrame) -> None:
@@ -140,6 +136,7 @@ class TransactionBatchWriter:
     def __init__(self, paths: LakePaths, dead_letter_sink: DeadLetterSink):
         self.paths = paths
         self.dead_letter_sink = dead_letter_sink
+        self.silver = SilverTransactionsSink(paths.silver_transactions)
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
         # No batch_df.isEmpty() here: that extra scan is counted in the query's
@@ -155,7 +152,7 @@ class TransactionBatchWriter:
             events = to_silver(parsed).persist()
             n_events = events.count()
             if n_events:
-                merge_silver_transactions(self.paths.silver_transactions, events)
+                self.silver.write(events, batch_id)
                 insert_fraud_alerts(self.paths.fraud_alerts, events)
             events.unpersist()
             logger.info("[silver batch %s] events=%s dead_lettered=%s", batch_id, n_events, n_bad)

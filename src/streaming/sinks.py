@@ -11,13 +11,12 @@ from __future__ import annotations
 import logging
 from typing import Protocol
 
-from delta.tables import DeltaTable
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from src.streaming.config import LakePaths
 from src.streaming.merge import IdempotentMergeSink
-from src.streaming.schemas import FRAUD_ALERTS_SCHEMA
+from src.streaming.schemas import DEAD_LETTER_SCHEMA, FRAUD_ALERTS_SCHEMA
 from src.streaming.transforms import dead_letters, parse_transactions, to_silver
 
 logger = logging.getLogger(__name__)
@@ -63,23 +62,15 @@ class DeadLetterSink(Protocol):
     def write(self, rows: DataFrame, batch_id: int) -> None: ...
 
 
-class DeltaDeadLetterSink:
-    """Queryable quarantine table. Keyed by source position, so exactly-once."""
+class DeltaDeadLetterSink(IdempotentMergeSink):
+    """
+    Queryable quarantine table. Keyed by source position, so exactly-once.
+    Insert-only and no dedupe: one position holds one message, and a replay
+    finds it already quarantined.
+    """
 
-    def __init__(self, path: str):
-        self.path = path
-
-    def write(self, rows: DataFrame, batch_id: int) -> None:
-        (
-            DeltaTable.forPath(rows.sparkSession, self.path).alias("t")
-            .merge(
-                rows.alias("s"),
-                "t.source_topic = s.source_topic AND t.source_partition = s.source_partition "
-                "AND t.source_offset = s.source_offset",
-            )
-            .whenNotMatchedInsertAll()
-            .execute()
-        )
+    key_columns = ("source_topic", "source_partition", "source_offset")
+    target_schema = DEAD_LETTER_SCHEMA
 
 
 class KafkaDeadLetterSink:

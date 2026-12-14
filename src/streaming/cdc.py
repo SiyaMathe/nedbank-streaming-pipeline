@@ -15,13 +15,13 @@ from __future__ import annotations
 
 import logging
 
-from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from src.streaming.schemas import CORRUPT_COL, DEAD_LETTER_SCHEMA, DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
+from src.streaming.merge import IdempotentMergeSink
 from src.streaming.sinks import DeadLetterSink
-from src.streaming.transforms import JSON_OPTIONS, _first_error, latest_per_key
+from src.streaming.transforms import JSON_OPTIONS, _first_error
 
 logger = logging.getLogger(__name__)
 
@@ -84,26 +84,26 @@ def to_account_changes(parsed: DataFrame) -> DataFrame:
     )
 
 
-def merge_accounts(accounts_path: str, changes: DataFrame) -> None:
+class AccountsSink(IdempotentMergeSink):
     """
     Apply the newest change per account. Postgres LSNs are monotonic, so
     ``s._source_lsn > t._source_lsn`` is a total order per row: replays and
     duplicates (equal LSN) are no-ops, stale events (lower LSN) are ignored.
     """
-    latest = latest_per_key(changes, "account_id", ["_source_lsn", "_kafka_offset"])
-    (
-        DeltaTable.forPath(changes.sparkSession, accounts_path).alias("t")
-        .merge(latest.alias("s"), "t.account_id = s.account_id")
-        .whenMatchedUpdateAll(condition="s._source_lsn > t._source_lsn")
-        .whenNotMatchedInsertAll()
-        .execute()
-    )
+
+    key_columns = ("account_id",)
+    order_columns = ("_source_lsn", "_kafka_offset")
+    target_schema = SILVER_ACCOUNTS_SCHEMA
+
+    def update_condition(self) -> str:
+        return "s._source_lsn > t._source_lsn"
 
 
 class AccountsCdcBatchWriter:
     def __init__(self, accounts_path: str, dead_letter_sink: DeadLetterSink):
         self.accounts_path = accounts_path
         self.dead_letter_sink = dead_letter_sink
+        self.accounts = AccountsSink(accounts_path)
 
     def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
         # No batch_df.isEmpty() here: that extra scan is counted in the query's
@@ -119,7 +119,7 @@ class AccountsCdcBatchWriter:
             changes = to_account_changes(parsed).persist()
             n = changes.count()
             if n:
-                merge_accounts(self.accounts_path, changes)
+                self.accounts.write(changes, batch_id)
             changes.unpersist()
             logger.info("[accounts cdc batch %s] changes=%s dead_lettered=%s", batch_id, n, n_bad)
         finally:

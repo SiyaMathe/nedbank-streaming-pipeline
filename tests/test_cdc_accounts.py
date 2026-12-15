@@ -9,7 +9,7 @@ import json
 import pytest
 
 from src.streaming.cdc import AccountsCdcBatchWriter, active_accounts
-from src.streaming.sinks import DeltaDeadLetterSink
+from src.streaming.dead_letter import DeltaDeadLetterSink
 from tests.conftest import kafka_rows, table
 
 pytestmark = pytest.mark.spark

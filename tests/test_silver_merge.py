@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.producer.transaction_producer import generate_transaction, status_update
-from src.streaming.sinks import DeltaDeadLetterSink, TransactionBatchWriter
+from src.streaming.dead_letter import DeltaDeadLetterSink
+from src.streaming.sinks import TransactionBatchWriter
 from tests.conftest import kafka_rows, table
 
 pytestmark = pytest.mark.spark

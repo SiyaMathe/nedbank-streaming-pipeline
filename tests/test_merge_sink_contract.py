@@ -15,9 +15,10 @@ import pytest
 
 from src.producer.transaction_producer import generate_transaction
 from src.streaming.cdc import AccountsSink, parse_debezium, to_account_changes
+from src.streaming.dead_letter import DeltaDeadLetterSink, to_dead_letters
 from src.streaming.merge import IdempotentMergeSink
-from src.streaming.sinks import DeltaDeadLetterSink, FraudAlertSink, SilverTransactionsSink
-from src.streaming.transforms import dead_letters, parse_transactions, to_silver
+from src.streaming.sinks import FraudAlertSink, SilverTransactionsSink
+from src.streaming.transforms import parse_transactions, to_silver
 from tests.conftest import kafka_rows, table
 
 pytestmark = pytest.mark.spark
@@ -33,7 +34,7 @@ def _events(spark):
 
 
 def _dead_letters(spark):
-    return dead_letters(parse_transactions(kafka_rows(spark, [("A", "{bad"), ("B", "[]"), ("C", "null")])))
+    return to_dead_letters(parse_transactions(kafka_rows(spark, [("A", "{bad"), ("B", "[]"), ("C", "null")])))
 
 
 def _account_changes(spark):

@@ -23,7 +23,6 @@ from src.fraud_rules import (
 )
 from src.streaming.schemas import (
     CORRUPT_COL,
-    DEAD_LETTER_SCHEMA,
     SILVER_TRANSACTIONS_SCHEMA,
     TRANSACTION_EVENT_SCHEMA,
 )
@@ -71,24 +70,6 @@ def parse_transactions(raw: DataFrame) -> DataFrame:
         .withColumn("event_ts", F.to_timestamp(e["event_time"]))
     )
     return parsed.withColumn("error_reason", transaction_rules().error_reason())
-
-
-def dead_letters(parsed: DataFrame) -> DataFrame:
-    """Rows that failed validation, in the dead-letter table's shape."""
-    return (
-        parsed.filter(F.col("error_reason").isNotNull())
-        .select(
-            F.col("kafka_topic").alias("source_topic"),
-            F.col("kafka_partition").alias("source_partition"),
-            F.col("kafka_offset").alias("source_offset"),
-            "kafka_key",
-            "raw_value",
-            "error_reason",
-            "kafka_timestamp",
-            F.current_timestamp().alias("dead_lettered_at"),
-        )
-        .select([f.name for f in DEAD_LETTER_SCHEMA])
-    )
 
 
 # ---------------------------------------------------------------------------

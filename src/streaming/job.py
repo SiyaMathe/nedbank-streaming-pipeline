@@ -27,13 +27,8 @@ from src.streaming.cdc import AccountsCdcBatchWriter
 from src.streaming.config import KafkaSettings, LakePaths
 from src.streaming.gold import gold_window_summary
 from src.streaming.monitoring import BatchMetricsListener
-from src.streaming.sinks import (
-    DeadLetterSink,
-    DeltaDeadLetterSink,
-    FanOutDeadLetterSink,
-    KafkaDeadLetterSink,
-    TransactionBatchWriter,
-)
+from src.streaming.dead_letter import DeadLetterSink, DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
+from src.streaming.sinks import TransactionBatchWriter
 from src.streaming.sources import kafka_source, landing_source
 from src.streaming.tables import ensure_tables
 

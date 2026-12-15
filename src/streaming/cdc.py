@@ -18,9 +18,9 @@ import logging
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from src.streaming.schemas import DEAD_LETTER_SCHEMA, DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
+from src.streaming.schemas import DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
+from src.streaming.dead_letter import DeadLetterSink, to_dead_letters
 from src.streaming.merge import IdempotentMergeSink
-from src.streaming.sinks import DeadLetterSink
 from src.streaming.transforms import JSON_OPTIONS
 from src.streaming.validation import OneOf, RequiredField, ValidationChain, WellFormedJson
 
@@ -62,16 +62,6 @@ def parse_debezium(raw: DataFrame) -> DataFrame:
     )
     row = F.when(e["op"] == "d", e["before"]).otherwise(e["after"])
     return parsed.withColumn("row", row).withColumn("error_reason", debezium_rules().error_reason())
-
-
-def cdc_dead_letters(parsed: DataFrame) -> DataFrame:
-    return parsed.filter(F.col("error_reason").isNotNull()).select(
-        F.col("kafka_topic").alias("source_topic"),
-        F.col("kafka_partition").alias("source_partition"),
-        F.col("kafka_offset").alias("source_offset"),
-        "kafka_key", "raw_value", "error_reason", "kafka_timestamp",
-        F.current_timestamp().alias("dead_lettered_at"),
-    ).select([f.name for f in DEAD_LETTER_SCHEMA])
 
 
 def to_account_changes(parsed: DataFrame) -> DataFrame:
@@ -119,7 +109,7 @@ class AccountsCdcBatchWriter:
         # numInputRows and would overstate throughput in the monitoring.
         parsed = parse_debezium(batch_df).persist()
         try:
-            bad = cdc_dead_letters(parsed).persist()
+            bad = to_dead_letters(parsed).persist()
             n_bad = bad.count()
             if n_bad:
                 self.dead_letter_sink.write(bad, batch_id)

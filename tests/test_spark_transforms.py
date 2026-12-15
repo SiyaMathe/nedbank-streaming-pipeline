@@ -7,7 +7,8 @@ import pytest
 
 from src.producer.transaction_producer import generate_transaction
 from src.reference.pandas_reference import compute_fraud_features
-from src.streaming.transforms import dead_letters, latest_per_key, parse_transactions, to_silver
+from src.streaming.dead_letter import to_dead_letters
+from src.streaming.transforms import latest_per_key, parse_transactions, to_silver
 from tests.conftest import kafka_rows
 
 pytestmark = pytest.mark.spark
@@ -70,7 +71,7 @@ def test_wrong_type_goes_to_dead_letter(spark):
 
 def test_dead_letter_rows_keep_source_position_and_payload(spark):
     rows = kafka_rows(spark, [_event(), ("ACC9", "garbage")], partition=2, start_offset=40)
-    dl = dead_letters(parse_transactions(rows)).collect()
+    dl = to_dead_letters(parse_transactions(rows)).collect()
     assert len(dl) == 1
     assert (dl[0].source_partition, dl[0].source_offset, dl[0].raw_value) == (2, 41, "garbage")
     assert dl[0].error_reason == "malformed_json"

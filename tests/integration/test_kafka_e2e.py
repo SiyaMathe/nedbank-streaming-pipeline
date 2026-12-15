@@ -14,7 +14,7 @@ import pytest
 from src.producer.transaction_producer import ChaosConfig, EventGenerator, send_to_kafka
 from src.streaming.config import KafkaSettings
 from src.streaming.job import AVAILABLE_NOW, start_transaction_queries
-from src.streaming.sinks import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
+from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
 from src.streaming.sources import kafka_source
 from tests.conftest import KAFKA_BOOTSTRAP, REQUIRE_INTEGRATION, broker_reachable, table
 from tests.test_exactly_once_streaming import expected_state, snapshot

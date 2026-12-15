@@ -9,15 +9,15 @@ The Delta tables are written by ``IdempotentMergeSink`` subclasses (see
 from __future__ import annotations
 
 import logging
-from typing import Protocol
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from src.streaming.config import LakePaths
+from src.streaming.dead_letter import DeadLetterSink, to_dead_letters
 from src.streaming.merge import IdempotentMergeSink
-from src.streaming.schemas import DEAD_LETTER_SCHEMA, FRAUD_ALERTS_SCHEMA
-from src.streaming.transforms import dead_letters, parse_transactions, to_silver
+from src.streaming.schemas import FRAUD_ALERTS_SCHEMA
+from src.streaming.transforms import parse_transactions, to_silver
 
 logger = logging.getLogger(__name__)
 
@@ -56,66 +56,6 @@ class FraudAlertSink(IdempotentMergeSink):
 
 
 # ---------------------------------------------------------------------------
-# Dead-letter sinks
-# ---------------------------------------------------------------------------
-class DeadLetterSink(Protocol):
-    def write(self, rows: DataFrame, batch_id: int) -> None: ...
-
-
-class DeltaDeadLetterSink(IdempotentMergeSink):
-    """
-    Queryable quarantine table. Keyed by source position, so exactly-once.
-    Insert-only and no dedupe: one position holds one message, and a replay
-    finds it already quarantined.
-    """
-
-    key_columns = ("source_topic", "source_partition", "source_offset")
-    target_schema = DEAD_LETTER_SCHEMA
-
-
-class KafkaDeadLetterSink:
-    """
-    Dead-letter *topic* for downstream replay tooling. Kafka writes from Spark
-    are at-least-once, so a replayed batch can repeat a DLQ message; consumers
-    dedupe on (source_topic, source_partition, source_offset), which the
-    payload carries. The Delta sink above is the exactly-once record.
-    """
-
-    def __init__(self, bootstrap_servers: str, topic: str):
-        self.bootstrap_servers = bootstrap_servers
-        self.topic = topic
-
-    def write(self, rows: DataFrame, batch_id: int) -> None:
-        payload = F.to_json(F.struct(
-            "error_reason", "source_topic", "source_partition", "source_offset",
-            "raw_value", F.date_format("kafka_timestamp", "yyyy-MM-dd'T'HH:mm:ss.SSSXXX").alias("kafka_timestamp"),
-        ))
-        (
-            rows.select(
-                F.col("kafka_key").alias("key"),
-                payload.alias("value"),
-                F.array(
-                    F.struct(F.lit("error_reason").alias("key"), F.encode("error_reason", "UTF-8").alias("value"))
-                ).alias("headers"),
-            )
-            .write.format("kafka")
-            .option("kafka.bootstrap.servers", self.bootstrap_servers)
-            .option("topic", self.topic)
-            .option("includeHeaders", "true")
-            .save()
-        )
-
-
-class FanOutDeadLetterSink:
-    def __init__(self, *sinks: DeadLetterSink):
-        self.sinks = sinks
-
-    def write(self, rows: DataFrame, batch_id: int) -> None:
-        for sink in self.sinks:
-            sink.write(rows, batch_id)
-
-
-# ---------------------------------------------------------------------------
 # The micro-batch writer for the transactions stream
 # ---------------------------------------------------------------------------
 class TransactionBatchWriter:
@@ -132,7 +72,7 @@ class TransactionBatchWriter:
         # numInputRows and would overstate throughput in the monitoring.
         parsed = parse_transactions(batch_df).persist()
         try:
-            bad = dead_letters(parsed).persist()
+            bad = to_dead_letters(parsed).persist()
             n_bad = bad.count()
             if n_bad:
                 self.dead_letter_sink.write(bad, batch_id)

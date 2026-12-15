@@ -32,7 +32,7 @@ EH_CONN = dbutils.secrets.get(dbutils.widgets.get("secret_scope"), "eventhubs-co
 from src.streaming.config import KafkaSettings, LakePaths
 from src.streaming.job import start_transaction_queries
 from src.streaming.monitoring import BatchMetricsListener
-from src.streaming.sinks import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
+from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
 from src.streaming.sources import kafka_source
 from src.streaming.tables import ensure_tables
 

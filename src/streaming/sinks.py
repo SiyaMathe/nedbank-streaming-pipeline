@@ -1,25 +1,23 @@
 """
-foreachBatch writers. Each one is idempotent, which is what turns Spark's
-at-least-once micro-batch replay into exactly-once table state.
+The transactions stream's Delta sinks and its ``foreachBatch`` writer.
 
-The Delta tables are written by ``IdempotentMergeSink`` subclasses (see
-``src.streaming.merge`` for why idempotency is needed and how the template works).
+Each sink is idempotent, which is what turns Spark's at-least-once
+micro-batch replay into exactly-once table state. They are
+``IdempotentMergeSink`` subclasses: see ``src.streaming.merge`` for why
+idempotency is needed and how the template works.
 """
 
 from __future__ import annotations
-
-import logging
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 from src.streaming.config import LakePaths
-from src.streaming.dead_letter import DeadLetterSink, to_dead_letters
+from src.streaming.dead_letter import DeadLetterSink
 from src.streaming.merge import IdempotentMergeSink
 from src.streaming.schemas import FRAUD_ALERTS_SCHEMA
 from src.streaming.transforms import parse_transactions, to_silver
-
-logger = logging.getLogger(__name__)
+from src.streaming.writers import MicroBatchWriter
 
 # A source row replaces the target row only if it is a strictly newer event.
 # Ties on event time fall back to Kafka offset; messages are keyed by account,
@@ -58,32 +56,20 @@ class FraudAlertSink(IdempotentMergeSink):
 # ---------------------------------------------------------------------------
 # The micro-batch writer for the transactions stream
 # ---------------------------------------------------------------------------
-class TransactionBatchWriter:
+class TransactionBatchWriter(MicroBatchWriter):
     """``foreachBatch`` callback: dead-letter, upsert Silver, raise alerts."""
+
+    name = "silver"
 
     def __init__(self, paths: LakePaths, dead_letter_sink: DeadLetterSink):
         self.paths = paths
-        self.dead_letter_sink = dead_letter_sink
-        self.silver = SilverTransactionsSink(paths.silver_transactions)
-        self.fraud_alerts = FraudAlertSink(paths.fraud_alerts)
+        super().__init__(
+            dead_letter_sink,
+            sinks=[SilverTransactionsSink(paths.silver_transactions), FraudAlertSink(paths.fraud_alerts)],
+        )
 
-    def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
-        # No batch_df.isEmpty() here: that extra scan is counted in the query's
-        # numInputRows and would overstate throughput in the monitoring.
-        parsed = parse_transactions(batch_df).persist()
-        try:
-            bad = to_dead_letters(parsed).persist()
-            n_bad = bad.count()
-            if n_bad:
-                self.dead_letter_sink.write(bad, batch_id)
-            bad.unpersist()
+    def parse(self, raw: DataFrame) -> DataFrame:
+        return parse_transactions(raw)
 
-            events = to_silver(parsed).persist()
-            n_events = events.count()
-            if n_events:
-                self.silver.write(events, batch_id)
-                self.fraud_alerts.write(events, batch_id)
-            events.unpersist()
-            logger.info("[silver batch %s] events=%s dead_lettered=%s", batch_id, n_events, n_bad)
-        finally:
-            parsed.unpersist()
+    def valid_rows(self, parsed: DataFrame) -> DataFrame:
+        return to_silver(parsed)

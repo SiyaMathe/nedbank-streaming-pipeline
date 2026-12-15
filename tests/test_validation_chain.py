@@ -46,3 +46,13 @@ def test_a_new_rule_is_just_a_subclass(spark):
     df = spark.createDataFrame([("abcd",), ("ab",)], "y string")
     out = [r.reason for r in df.select(ValidationChain(ShortString()).error_reason().alias("reason")).collect()]
     assert out == ["too_long", None]
+
+
+def test_transaction_rules_priority():
+    from src.streaming.transforms import transaction_rules
+
+    assert transaction_rules().reasons == [
+        "empty_payload", "malformed_json", "missing_field:event_id", "missing_field:transaction_id",
+        "missing_field:account_id", "invalid_amount:missing", "invalid_amount:non_positive",
+        "invalid_event_time", "unsupported_status",
+    ]

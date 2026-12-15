@@ -27,6 +27,7 @@ from src.streaming.schemas import (
     SILVER_TRANSACTIONS_SCHEMA,
     TRANSACTION_EVENT_SCHEMA,
 )
+from src.streaming.validation import NotNull, OneOf, Positive, RequiredField, ValidationChain, WellFormedJson
 
 JSON_OPTIONS = {"mode": "PERMISSIVE", "columnNameOfCorruptRecord": CORRUPT_COL}
 SUPPORTED_STATUSES = ("AUTHORISED", "SETTLED", "REVERSED")
@@ -43,6 +44,21 @@ def _first_error(checks: Sequence[tuple[Column, str]]) -> Column:
 # ---------------------------------------------------------------------------
 # Parse + validate
 # ---------------------------------------------------------------------------
+def transaction_rules() -> ValidationChain:
+    """Dead-letter rules for a transaction event, in priority order."""
+    return ValidationChain(
+        NotNull("raw_value", reason="empty_payload"),
+        WellFormedJson("e"),
+        RequiredField("event_id"),
+        RequiredField("transaction_id"),
+        RequiredField("account_id"),
+        NotNull("e.amount", reason="invalid_amount:missing"),
+        Positive("e.amount", reason="invalid_amount:non_positive"),
+        NotNull("event_ts", reason="invalid_event_time"),
+        OneOf("e.status", SUPPORTED_STATUSES, reason="unsupported_status"),
+    )
+
+
 def parse_transactions(raw: DataFrame) -> DataFrame:
     """
     Kafka-shaped rows (key, value, topic, partition, offset, timestamp) ->
@@ -62,18 +78,7 @@ def parse_transactions(raw: DataFrame) -> DataFrame:
         )
         .withColumn("event_ts", F.to_timestamp(e["event_time"]))
     )
-    checks = [
-        (F.col("raw_value").isNull(), "empty_payload"),
-        (e.isNull() | e[CORRUPT_COL].isNotNull(), "malformed_json"),
-        (e["event_id"].isNull(), "missing_field:event_id"),
-        (e["transaction_id"].isNull(), "missing_field:transaction_id"),
-        (e["account_id"].isNull(), "missing_field:account_id"),
-        (e["amount"].isNull(), "invalid_amount:missing"),
-        (e["amount"] <= 0, "invalid_amount:non_positive"),
-        (F.col("event_ts").isNull(), "invalid_event_time"),
-        (~F.coalesce(e["status"], F.lit("")).isin(*SUPPORTED_STATUSES), "unsupported_status"),
-    ]
-    return parsed.withColumn("error_reason", _first_error(checks))
+    return parsed.withColumn("error_reason", transaction_rules().error_reason())
 
 
 def dead_letters(parsed: DataFrame) -> DataFrame:

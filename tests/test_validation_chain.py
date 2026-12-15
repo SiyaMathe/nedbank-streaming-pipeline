@@ -56,3 +56,11 @@ def test_transaction_rules_priority():
         "missing_field:account_id", "invalid_amount:missing", "invalid_amount:non_positive",
         "invalid_event_time", "unsupported_status",
     ]
+
+
+def test_debezium_rules_priority():
+    from src.streaming.cdc import debezium_rules
+
+    assert debezium_rules().reasons == [
+        "malformed_json", "unsupported_op", "missing_field:source.lsn", "missing_field:account_id",
+    ]

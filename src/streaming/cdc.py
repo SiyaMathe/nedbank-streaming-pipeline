@@ -18,14 +18,29 @@ import logging
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from src.streaming.schemas import CORRUPT_COL, DEAD_LETTER_SCHEMA, DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
+from src.streaming.schemas import DEAD_LETTER_SCHEMA, DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
 from src.streaming.merge import IdempotentMergeSink
 from src.streaming.sinks import DeadLetterSink
-from src.streaming.transforms import JSON_OPTIONS, _first_error
+from src.streaming.transforms import JSON_OPTIONS
+from src.streaming.validation import OneOf, RequiredField, ValidationChain, WellFormedJson
 
 logger = logging.getLogger(__name__)
 
 SUPPORTED_OPS = ("c", "u", "d", "r")  # create, update, delete, snapshot read
+
+
+def debezium_rules() -> ValidationChain:
+    """
+    Dead-letter rules for a Debezium change event. ``row`` is the before-image
+    for a delete and the after-image otherwise; a NULL row also fails the
+    ``account_id`` check, because a field of a NULL struct is NULL.
+    """
+    return ValidationChain(
+        WellFormedJson("e"),
+        OneOf("e.op", SUPPORTED_OPS, reason="unsupported_op"),
+        RequiredField("source.lsn"),
+        RequiredField("account_id", column="row.account_id"),
+    )
 
 
 def parse_debezium(raw: DataFrame) -> DataFrame:
@@ -46,13 +61,7 @@ def parse_debezium(raw: DataFrame) -> DataFrame:
         F.from_json("value", DEBEZIUM_ENVELOPE_SCHEMA, JSON_OPTIONS).alias("e"),
     )
     row = F.when(e["op"] == "d", e["before"]).otherwise(e["after"])
-    checks = [
-        (e.isNull() | e[CORRUPT_COL].isNotNull(), "malformed_json"),
-        (~F.coalesce(e["op"], F.lit("")).isin(*SUPPORTED_OPS), "unsupported_op"),
-        (e["source"]["lsn"].isNull(), "missing_field:source.lsn"),
-        (row.isNull() | row["account_id"].isNull(), "missing_field:account_id"),
-    ]
-    return parsed.withColumn("row", row).withColumn("error_reason", _first_error(checks))
+    return parsed.withColumn("row", row).withColumn("error_reason", debezium_rules().error_reason())
 
 
 def cdc_dead_letters(parsed: DataFrame) -> DataFrame:

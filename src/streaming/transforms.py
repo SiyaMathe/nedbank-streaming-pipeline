@@ -33,14 +33,6 @@ JSON_OPTIONS = {"mode": "PERMISSIVE", "columnNameOfCorruptRecord": CORRUPT_COL}
 SUPPORTED_STATUSES = ("AUTHORISED", "SETTLED", "REVERSED")
 
 
-def _first_error(checks: Sequence[tuple[Column, str]]) -> Column:
-    """Reason for the first failing check, or NULL when the row is valid."""
-    expr = F.lit(None).cast("string")
-    for failed, reason in reversed(checks):
-        expr = F.when(failed, F.lit(reason)).otherwise(expr)
-    return expr
-
-
 # ---------------------------------------------------------------------------
 # Parse + validate
 # ---------------------------------------------------------------------------

@@ -29,30 +29,17 @@ EH_CONN = dbutils.secrets.get(dbutils.widgets.get("secret_scope"), "eventhubs-co
 
 # COMMAND ----------
 
-from src.streaming.config import KafkaSettings, LakePaths
+from src.streaming.config import LakePaths
+from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
 from src.streaming.job import start_transaction_queries
 from src.streaming.monitoring import BatchMetricsListener
-from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
-from src.streaming.sources import kafka_source
+from src.streaming.sources import EventHubsSource, event_hubs_kafka_options
 from src.streaming.tables import ensure_tables
 
-BOOTSTRAP = f"{NAMESPACE}.servicebus.windows.net:9093"
-JAAS = (
-    "kafkashaded.org.apache.kafka.common.security.plain.PlainLoginModule required "
-    f'username="$ConnectionString" password="{EH_CONN}";'
-)
-EVENT_HUBS_AUTH = {
-    "kafka.security.protocol": "SASL_SSL",
-    "kafka.sasl.mechanism": "PLAIN",
-    "kafka.sasl.jaas.config": JAAS,
-    "kafka.request.timeout.ms": "60000",
-    "kafka.session.timeout.ms": "60000",
-}
-
-settings = KafkaSettings(
-    bootstrap_servers=BOOTSTRAP,
-    transactions_topic=dbutils.widgets.get("transactions_topic"),
-    dlq_topic=dbutils.widgets.get("dlq_topic"),
+source = EventHubsSource(
+    NAMESPACE,
+    dbutils.widgets.get("transactions_topic"),
+    EH_CONN,
     starting_offsets="earliest",  # only used the first time; afterwards the checkpoint decides
 )
 paths = LakePaths(LAKE_ROOT)
@@ -62,26 +49,16 @@ paths = LakePaths(LAKE_ROOT)
 ensure_tables(spark, paths)
 spark.streams.addListener(BatchMetricsListener())  # progress + lag in the driver log
 
-raw = kafka_source(spark, settings, settings.transactions_topic, extra_options=EVENT_HUBS_AUTH)
+raw = source.read(spark)
 
-
-class EventHubsDeadLetterSink(KafkaDeadLetterSink):
-    """The Kafka DLQ sink with the same SASL options on the producer side."""
-
-    def write(self, rows, batch_id):
-        from pyspark.sql import functions as F
-
-        payload = F.to_json(F.struct("error_reason", "source_topic", "source_partition",
-                                     "source_offset", "raw_value"))
-        (rows.select(F.col("kafka_key").alias("key"), payload.alias("value"))
-         .write.format("kafka").options(**EVENT_HUBS_AUTH)
-         .option("kafka.bootstrap.servers", self.bootstrap_servers)
-         .option("topic", self.topic).save())
-
-
+# The DLQ goes to an Event Hub too: the same Kafka sink, with the same SASL options.
 dlq = FanOutDeadLetterSink(
     DeltaDeadLetterSink(paths.dead_letter),
-    EventHubsDeadLetterSink(BOOTSTRAP, settings.dlq_topic),
+    KafkaDeadLetterSink(
+        EventHubsSource.bootstrap_for(NAMESPACE),
+        dbutils.widgets.get("dlq_topic"),
+        options=event_hubs_kafka_options(EH_CONN),
+    ),
 )
 queries = start_transaction_queries(raw, paths, dlq, trigger=TRIGGER)
 

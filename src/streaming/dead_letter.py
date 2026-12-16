@@ -9,7 +9,7 @@ whether a dead letter lands in Delta, on a Kafka topic, or both.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Mapping, Optional, Protocol
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
@@ -62,11 +62,15 @@ class KafkaDeadLetterSink:
     are at-least-once, so a replayed batch can repeat a DLQ message; consumers
     dedupe on (source_topic, source_partition, source_offset), which the
     payload carries. The Delta sink above is the exactly-once record.
+
+    ``options`` carries producer auth, e.g. ``event_hubs_kafka_options(...)``
+    to write the DLQ to an Event Hub.
     """
 
-    def __init__(self, bootstrap_servers: str, topic: str):
+    def __init__(self, bootstrap_servers: str, topic: str, options: Optional[Mapping[str, str]] = None):
         self.bootstrap_servers = bootstrap_servers
         self.topic = topic
+        self.options = dict(options or {})
 
     def write(self, rows: DataFrame, batch_id: int) -> None:
         payload = F.to_json(F.struct(
@@ -82,6 +86,7 @@ class KafkaDeadLetterSink:
                 ).alias("headers"),
             )
             .write.format("kafka")
+            .options(**self.options)
             .option("kafka.bootstrap.servers", self.bootstrap_servers)
             .option("topic", self.topic)
             .option("includeHeaders", "true")

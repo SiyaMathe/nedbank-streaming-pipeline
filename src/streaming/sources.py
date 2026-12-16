@@ -85,6 +85,56 @@ class KafkaSource(StreamSource):
         return f"{type(self).__name__}({self.bootstrap_servers!r}, {self.topic!r})"
 
 
+# The Kafka client inside Databricks Runtime is shaded; open-source Spark's is not.
+DATABRICKS_PLAIN_LOGIN = "kafkashaded.org.apache.kafka.common.security.plain.PlainLoginModule"
+SPARK_PLAIN_LOGIN = "org.apache.kafka.common.security.plain.PlainLoginModule"
+
+
+def event_hubs_kafka_options(connection_string: str, login_module: str = DATABRICKS_PLAIN_LOGIN) -> dict[str, str]:
+    """
+    SASL_SSL settings for the Azure Event Hubs Kafka endpoint. The same
+    options work for reading (the source) and writing (the DLQ sink).
+    """
+    jaas = f'{login_module} required username="$ConnectionString" password="{connection_string}";'
+    return {
+        "kafka.security.protocol": "SASL_SSL",
+        "kafka.sasl.mechanism": "PLAIN",
+        "kafka.sasl.jaas.config": jaas,
+        "kafka.request.timeout.ms": "60000",
+        "kafka.session.timeout.ms": "60000",
+    }
+
+
+class EventHubsSource(KafkaSource):
+    """
+    An Event Hub read through its Kafka endpoint
+    (``<namespace>.servicebus.windows.net:9093``, SASL_SSL).
+    The connection string is kept out of ``repr`` so it never reaches a log.
+    """
+
+    def __init__(
+        self,
+        namespace: str,
+        topic: str,
+        connection_string: str,
+        starting_offsets: str = "earliest",
+        max_offsets_per_trigger: int = 10_000,
+        login_module: str = DATABRICKS_PLAIN_LOGIN,
+    ) -> None:
+        self.namespace = namespace
+        super().__init__(
+            self.bootstrap_for(namespace),
+            topic,
+            starting_offsets=starting_offsets,
+            max_offsets_per_trigger=max_offsets_per_trigger,
+            extra_options=event_hubs_kafka_options(connection_string, login_module),
+        )
+
+    @staticmethod
+    def bootstrap_for(namespace: str) -> str:
+        return f"{namespace}.servicebus.windows.net:9093"
+
+
 class LandingFileSource(StreamSource):
     """
     JSON Lines files in Kafka's record shape (see ``write_kafka_shaped_files``).

@@ -3,7 +3,14 @@
 import pytest
 
 from src.streaming.config import KafkaSettings
-from src.streaming.sources import KafkaSource, LandingFileSource, StreamSource
+from src.streaming.sources import (
+    SPARK_PLAIN_LOGIN,
+    EventHubsSource,
+    KafkaSource,
+    LandingFileSource,
+    StreamSource,
+    event_hubs_kafka_options,
+)
 
 
 def test_kafka_options():
@@ -44,3 +51,24 @@ def test_landing_source_reads_kafka_shaped_records(spark, tmp_path):
     df = LandingFileSource(str(tmp_path)).read(spark)
     assert df.isStreaming
     assert df.columns == ["key", "value", "topic", "partition", "offset", "timestamp"]
+
+
+def test_event_hubs_source_points_at_the_kafka_endpoint_with_sasl():
+    src = EventHubsSource("my-ns", "sa.transactions.raw", "Endpoint=sb://my-ns/;SharedAccessKey=secret")
+    opts = src.options()
+    assert opts["kafka.bootstrap.servers"] == "my-ns.servicebus.windows.net:9093"
+    assert opts["kafka.security.protocol"] == "SASL_SSL"
+    assert opts["kafka.sasl.mechanism"] == "PLAIN"
+    assert 'username="$ConnectionString"' in opts["kafka.sasl.jaas.config"]
+    assert opts["kafka.sasl.jaas.config"].startswith("kafkashaded.")
+    assert opts["subscribe"] == "sa.transactions.raw"
+
+
+def test_event_hubs_secret_stays_out_of_repr():
+    src = EventHubsSource("my-ns", "t", "SharedAccessKey=secret")
+    assert "secret" not in repr(src)
+
+
+def test_open_source_spark_uses_the_unshaded_login_module():
+    opts = event_hubs_kafka_options("cs", login_module=SPARK_PLAIN_LOGIN)
+    assert opts["kafka.sasl.jaas.config"].startswith("org.apache.kafka.")

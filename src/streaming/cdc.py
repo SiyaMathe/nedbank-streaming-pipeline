@@ -13,18 +13,15 @@ current view.
 
 from __future__ import annotations
 
-import logging
-
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
-from src.streaming.schemas import DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
-from src.streaming.dead_letter import DeadLetterSink, to_dead_letters
+from src.streaming.dead_letter import DeadLetterSink
 from src.streaming.merge import IdempotentMergeSink
+from src.streaming.schemas import DEBEZIUM_ENVELOPE_SCHEMA, SILVER_ACCOUNTS_SCHEMA
 from src.streaming.transforms import JSON_OPTIONS
 from src.streaming.validation import OneOf, RequiredField, ValidationChain, WellFormedJson
-
-logger = logging.getLogger(__name__)
+from src.streaming.writers import MicroBatchWriter
 
 SUPPORTED_OPS = ("c", "u", "d", "r")  # create, update, delete, snapshot read
 
@@ -98,31 +95,20 @@ class AccountsSink(IdempotentMergeSink):
         return "s._source_lsn > t._source_lsn"
 
 
-class AccountsCdcBatchWriter:
+class AccountsCdcBatchWriter(MicroBatchWriter):
+    """``foreachBatch`` callback for the Debezium topic: dead-letter, then MERGE accounts."""
+
+    name = "accounts cdc"
+
     def __init__(self, accounts_path: str, dead_letter_sink: DeadLetterSink):
         self.accounts_path = accounts_path
-        self.dead_letter_sink = dead_letter_sink
-        self.accounts = AccountsSink(accounts_path)
+        super().__init__(dead_letter_sink, sinks=[AccountsSink(accounts_path)])
 
-    def __call__(self, batch_df: DataFrame, batch_id: int) -> None:
-        # No batch_df.isEmpty() here: that extra scan is counted in the query's
-        # numInputRows and would overstate throughput in the monitoring.
-        parsed = parse_debezium(batch_df).persist()
-        try:
-            bad = to_dead_letters(parsed).persist()
-            n_bad = bad.count()
-            if n_bad:
-                self.dead_letter_sink.write(bad, batch_id)
-            bad.unpersist()
+    def parse(self, raw: DataFrame) -> DataFrame:
+        return parse_debezium(raw)
 
-            changes = to_account_changes(parsed).persist()
-            n = changes.count()
-            if n:
-                self.accounts.write(changes, batch_id)
-            changes.unpersist()
-            logger.info("[accounts cdc batch %s] changes=%s dead_lettered=%s", batch_id, n, n_bad)
-        finally:
-            parsed.unpersist()
+    def valid_rows(self, parsed: DataFrame) -> DataFrame:
+        return to_account_changes(parsed)
 
 
 def active_accounts(spark: SparkSession, accounts_path: str) -> DataFrame:

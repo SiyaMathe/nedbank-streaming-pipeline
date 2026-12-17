@@ -15,7 +15,7 @@ from src.producer.transaction_producer import ChaosConfig, EventGenerator, send_
 from src.streaming.config import KafkaSettings
 from src.streaming.job import AVAILABLE_NOW, start_transaction_queries
 from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
-from src.streaming.sources import kafka_source
+from src.streaming.sources import KafkaSource
 from tests.conftest import KAFKA_BOOTSTRAP, REQUIRE_INTEGRATION, broker_reachable, table
 from tests.test_exactly_once_streaming import expected_state, snapshot
 
@@ -58,7 +58,7 @@ def consume_all(topic, expected, timeout=30):
 def run(spark, lake, settings, topics):
     dlq = FanOutDeadLetterSink(DeltaDeadLetterSink(lake.dead_letter),
                                KafkaDeadLetterSink(KAFKA_BOOTSTRAP, topics["dlq"]))
-    raw = kafka_source(spark, settings, topics["raw"])
+    raw = KafkaSource.from_settings(settings, topics["raw"]).read(spark)
     queries = start_transaction_queries(raw, lake, dlq, trigger=AVAILABLE_NOW, gold=False)
     for q in queries:
         q.awaitTermination()

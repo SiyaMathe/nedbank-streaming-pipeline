@@ -22,7 +22,7 @@ import pytest
 
 from src.producer.transaction_producer import ChaosConfig, EventGenerator, write_kafka_shaped_files
 from src.streaming.job import AVAILABLE_NOW, start_transaction_queries
-from src.streaming.sources import landing_source
+from src.streaming.sources import LandingFileSource
 from tests.conftest import table
 
 pytestmark = pytest.mark.spark
@@ -46,7 +46,7 @@ def landing(tmp_path):
 
 def run_pipeline(spark, landing_dir, lake, gold=False):
     queries = start_transaction_queries(
-        landing_source(spark, str(landing_dir)), lake, trigger=AVAILABLE_NOW, gold=gold
+        LandingFileSource(str(landing_dir)).read(spark), lake, trigger=AVAILABLE_NOW, gold=gold
     )
     for q in queries:
         q.awaitTermination()

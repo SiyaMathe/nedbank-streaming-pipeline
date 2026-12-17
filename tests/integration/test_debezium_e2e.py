@@ -18,7 +18,7 @@ import requests
 from src.streaming.cdc import active_accounts
 from src.streaming.config import KafkaSettings
 from src.streaming.job import AVAILABLE_NOW, start_accounts_cdc_query
-from src.streaming.sources import kafka_source
+from src.streaming.sources import KafkaSource
 from tests.conftest import KAFKA_BOOTSTRAP, REQUIRE_INTEGRATION, broker_reachable, table
 
 CONNECT_URL = os.getenv("KAFKA_CONNECT_URL", "http://localhost:8083")
@@ -62,7 +62,7 @@ def wait_for_cdc(predicate, timeout=60):
 
 def run(spark, lake):
     settings = KafkaSettings(bootstrap_servers=KAFKA_BOOTSTRAP, starting_offsets="earliest")
-    q = start_accounts_cdc_query(kafka_source(spark, settings, TOPIC), lake, trigger=AVAILABLE_NOW)
+    q = start_accounts_cdc_query(KafkaSource.from_settings(settings, TOPIC).read(spark), lake, trigger=AVAILABLE_NOW)
     q.awaitTermination()
     assert q.exception() is None
 

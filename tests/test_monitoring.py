@@ -6,7 +6,7 @@ import pytest
 from src.producer.transaction_producer import EventGenerator, write_kafka_shaped_files
 from src.streaming.job import AVAILABLE_NOW, start_transaction_queries
 from src.streaming.monitoring import BatchMetricsListener, _lag
-from src.streaming.sources import landing_source
+from src.streaming.sources import LandingFileSource
 
 pytestmark = pytest.mark.spark
 
@@ -29,7 +29,7 @@ def test_listener_records_each_micro_batch(spark, lake, tmp_path):
     listener = BatchMetricsListener(lake.metrics_log)
     spark.streams.addListener(listener)
     try:
-        (q,) = start_transaction_queries(landing_source(spark, str(landing)), lake,
+        (q,) = start_transaction_queries(LandingFileSource(str(landing)).read(spark), lake,
                                          trigger=AVAILABLE_NOW, gold=False)
         q.awaitTermination()
         # Listener events arrive asynchronously, possibly after stragglers from earlier tests.

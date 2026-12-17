@@ -154,16 +154,3 @@ class LandingFileSource(StreamSource):
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.path!r})"
-
-
-# ---------------------------------------------------------------------------
-# Function-style helpers, kept while callers move to the classes above
-# ---------------------------------------------------------------------------
-def kafka_source(
-    spark: SparkSession, settings: KafkaSettings, topic: str, extra_options: Optional[dict[str, str]] = None
-) -> DataFrame:
-    return KafkaSource.from_settings(settings, topic, extra_options).read(spark)
-
-
-def landing_source(spark: SparkSession, path: str, max_files_per_trigger: int = 1) -> DataFrame:
-    return LandingFileSource(path, max_files_per_trigger).read(spark)

@@ -12,7 +12,7 @@ import pytest
 
 from src.producer.transaction_producer import generate_transaction, status_update, write_kafka_shaped_files
 from src.streaming.job import AVAILABLE_NOW, start_transaction_queries
-from src.streaming.sources import landing_source
+from src.streaming.sources import LandingFileSource
 from pyspark.sql import functions as F
 
 from tests.conftest import table
@@ -29,7 +29,7 @@ def _txn(minute, second, account="ACC100001", **kw):
 
 
 def _run(spark, landing, lake):
-    for q in start_transaction_queries(landing_source(spark, str(landing)), lake, trigger=AVAILABLE_NOW):
+    for q in start_transaction_queries(LandingFileSource(str(landing)).read(spark), lake, trigger=AVAILABLE_NOW):
         q.awaitTermination()
         assert q.exception() is None
 

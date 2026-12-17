@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -51,11 +51,24 @@ class LakePaths:
         return self._p("_checkpoints", query_name)
 
 
+def _env(name: str, default: str) -> str:
+    """Default for a settings field, read when the settings object is created."""
+    return field(default_factory=lambda: os.getenv(name, default))
+
+
 @dataclass(frozen=True)
 class KafkaSettings:
-    bootstrap_servers: str = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
-    transactions_topic: str = os.getenv("TRANSACTIONS_TOPIC", "sa.transactions.raw")
-    dlq_topic: str = os.getenv("DLQ_TOPIC", "sa.transactions.dlq")
-    cdc_accounts_topic: str = os.getenv("CDC_ACCOUNTS_TOPIC", "cdc.public.accounts")
-    max_offsets_per_trigger: int = int(os.getenv("MAX_OFFSETS_PER_TRIGGER", "10000"))
-    starting_offsets: str = os.getenv("STARTING_OFFSETS", "earliest")
+    """
+    Broker, topics and read limits. Unset fields come from the environment
+    *when an instance is created*, not when this module is imported, so a
+    variable set after import (by a test or a launcher) still applies.
+    """
+
+    bootstrap_servers: str = _env("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
+    transactions_topic: str = _env("TRANSACTIONS_TOPIC", "sa.transactions.raw")
+    dlq_topic: str = _env("DLQ_TOPIC", "sa.transactions.dlq")
+    cdc_accounts_topic: str = _env("CDC_ACCOUNTS_TOPIC", "cdc.public.accounts")
+    max_offsets_per_trigger: int = field(
+        default_factory=lambda: int(os.getenv("MAX_OFFSETS_PER_TRIGGER", "10000"))
+    )
+    starting_offsets: str = _env("STARTING_OFFSETS", "earliest")

@@ -18,7 +18,7 @@ from __future__ import annotations
 import argparse
 import logging
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Callable, Optional
 
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.streaming import StreamingQuery
@@ -29,12 +29,31 @@ from src.streaming.gold import gold_window_summary
 from src.streaming.monitoring import BatchMetricsListener
 from src.streaming.dead_letter import DeadLetterSink, DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
 from src.streaming.sinks import TransactionBatchWriter
-from src.streaming.sources import kafka_source, landing_source
+from src.streaming.sources import KafkaSource, LandingFileSource, StreamSource
 from src.streaming.tables import ensure_tables
 
 logger = logging.getLogger(__name__)
 
 AVAILABLE_NOW = {"availableNow": True}
+
+# --source name -> how to build that source. A new source is one more entry here;
+# nothing below this table changes.
+SOURCES: dict[str, Callable[[KafkaSettings, str], StreamSource]] = {
+    "kafka": lambda settings, landing: KafkaSource.from_settings(settings, settings.transactions_topic),
+    "files": lambda settings, landing: LandingFileSource(landing),
+}
+
+
+def dead_letter_sink_for(source: StreamSource, paths: LakePaths, dlq_topic: str) -> DeadLetterSink:
+    """
+    Always the Delta quarantine table. When the stream comes from Kafka (or an
+    Event Hub), also a DLQ topic on the same cluster with the same auth options.
+    """
+    delta = DeltaDeadLetterSink(paths.dead_letter)
+    if isinstance(source, KafkaSource):
+        topic_sink = KafkaDeadLetterSink(source.bootstrap_servers, dlq_topic, options=source.extra_options)
+        return FanOutDeadLetterSink(delta, topic_sink)
+    return delta
 
 
 @dataclass
@@ -101,53 +120,46 @@ def start_accounts_cdc_query(
 
 def run(
     spark: SparkSession,
-    source: str,
+    source: StreamSource,
     lake_root: str,
-    landing_dir: Optional[str] = None,
     once: bool = False,
-    with_cdc: bool = False,
-    settings: Optional[KafkaSettings] = None,
+    cdc_source: Optional[StreamSource] = None,
+    dlq_topic: str = "sa.transactions.dlq",
 ) -> RunningPipeline:
-    settings = settings or KafkaSettings()
+    """Start every query for ``source`` (and ``cdc_source``, if given) under ``lake_root``."""
     paths = LakePaths(lake_root)
     ensure_tables(spark, paths)
     listener = BatchMetricsListener(paths.metrics_log)
     spark.streams.addListener(listener)
     trigger = AVAILABLE_NOW if once else None
 
-    if source == "kafka":
-        raw = kafka_source(spark, settings, settings.transactions_topic)
-        dlq: DeadLetterSink = FanOutDeadLetterSink(
-            DeltaDeadLetterSink(paths.dead_letter),
-            KafkaDeadLetterSink(settings.bootstrap_servers, settings.dlq_topic),
-        )
-    else:
-        raw = landing_source(spark, landing_dir or "data/landing/transactions")
-        dlq = DeltaDeadLetterSink(paths.dead_letter)
-
-    queries = start_transaction_queries(raw, paths, dlq, trigger)
-    if with_cdc:
-        if source != "kafka":
-            raise SystemExit("--with-cdc needs --source kafka (Debezium publishes to Kafka)")
-        cdc_raw = kafka_source(spark, settings, settings.cdc_accounts_topic)
-        queries.append(start_accounts_cdc_query(cdc_raw, paths, dlq, trigger))
+    dlq = dead_letter_sink_for(source, paths, dlq_topic)
+    queries = start_transaction_queries(source.read(spark), paths, dlq, trigger)
+    if cdc_source is not None:
+        queries.append(start_accounts_cdc_query(cdc_source.read(spark), paths, dlq, trigger))
     return RunningPipeline(queries, listener)
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s")
     parser = argparse.ArgumentParser(description="SA transactions streaming job")
-    parser.add_argument("--source", choices=["kafka", "files"], default="kafka")
+    parser.add_argument("--source", choices=sorted(SOURCES), default="kafka")
     parser.add_argument("--landing", default="data/landing/transactions")
     parser.add_argument("--lake", default="data/lake")
     parser.add_argument("--once", action="store_true", help="process what's available, then stop")
     parser.add_argument("--with-cdc", action="store_true", help="also run the Debezium accounts stream")
     args = parser.parse_args()
+    if args.with_cdc and args.source != "kafka":
+        parser.error("--with-cdc needs --source kafka (Debezium publishes to Kafka)")
+
+    settings = KafkaSettings()
+    source = SOURCES[args.source](settings, args.landing)
+    cdc_source = KafkaSource.from_settings(settings, settings.cdc_accounts_topic) if args.with_cdc else None
 
     from src.streaming.spark import build_spark
 
     spark = build_spark()
-    pipeline = run(spark, args.source, args.lake, args.landing, args.once, args.with_cdc)
+    pipeline = run(spark, source, args.lake, once=args.once, cdc_source=cdc_source, dlq_topic=settings.dlq_topic)
     try:
         if args.once:
             pipeline.await_all()

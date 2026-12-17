@@ -41,6 +41,7 @@ def main() -> int:
     from src.producer.transaction_producer import ChaosConfig, EventGenerator, write_kafka_shaped_files
     from src.streaming.config import LakePaths
     from src.streaming.job import run
+    from src.streaming.sources import LandingFileSource
     from src.streaming.spark import build_spark
 
     if args.clean_run:
@@ -60,7 +61,7 @@ def main() -> int:
 
     start = time.time()
     spark = build_spark("sa-transactions-local")
-    run(spark, source="files", lake_root=LAKE, landing_dir=LANDING, once=True).await_all()
+    run(spark, LandingFileSource(LANDING), LAKE, once=True).await_all()
     elapsed = time.time() - start
 
     paths = LakePaths(LAKE)

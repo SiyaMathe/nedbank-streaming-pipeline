@@ -72,3 +72,30 @@ def test_event_hubs_secret_stays_out_of_repr():
 def test_open_source_spark_uses_the_unshaded_login_module():
     opts = event_hubs_kafka_options("cs", login_module=SPARK_PLAIN_LOGIN)
     assert opts["kafka.sasl.jaas.config"].startswith("org.apache.kafka.")
+
+
+def test_job_builds_each_named_source():
+    from src.streaming.job import SOURCES
+
+    settings = KafkaSettings(bootstrap_servers="b:1", transactions_topic="txns")
+    kafka = SOURCES["kafka"](settings, "landing")
+    files = SOURCES["files"](settings, "landing")
+    assert isinstance(kafka, KafkaSource) and kafka.topic == "txns"
+    assert isinstance(files, LandingFileSource) and files.path == "landing"
+
+
+def test_kafka_sources_also_dead_letter_to_a_topic_with_the_same_auth():
+    from src.streaming.config import LakePaths
+    from src.streaming.dead_letter import DeltaDeadLetterSink, FanOutDeadLetterSink, KafkaDeadLetterSink
+    from src.streaming.job import dead_letter_sink_for
+
+    paths = LakePaths("lake")
+    assert isinstance(dead_letter_sink_for(LandingFileSource("x"), paths, "dlq"), DeltaDeadLetterSink)
+
+    eh = EventHubsSource("ns", "t", "conn")
+    sink = dead_letter_sink_for(eh, paths, "dlq")
+    assert isinstance(sink, FanOutDeadLetterSink)
+    topic_sink = sink.sinks[1]
+    assert isinstance(topic_sink, KafkaDeadLetterSink)
+    assert topic_sink.bootstrap_servers == "ns.servicebus.windows.net:9093"
+    assert topic_sink.options["kafka.security.protocol"] == "SASL_SSL"

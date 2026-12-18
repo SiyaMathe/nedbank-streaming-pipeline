@@ -41,6 +41,9 @@ jobs:
 
       - run: pip install -r requirements-dev.txt
 
+      - name: mypy --strict (type-checks the whole package)
+        run: mypy
+
       - name: Tests (rules, MERGE semantics, exactly-once replays, Gold, CDC, monitoring)
         run: pytest -m "not integration" -v --cov --cov-report=term-missing
 

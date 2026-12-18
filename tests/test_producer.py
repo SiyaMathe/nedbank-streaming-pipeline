@@ -1,6 +1,7 @@
 """The chaos the producer injects is what the exactly-once tests rely on, so pin it down."""
 
 import json
+import os
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -86,3 +87,21 @@ def test_kafka_shaped_files_have_contiguous_offsets(tmp_path):
         offs = [r["offset"] for r in records if r["partition"] == p]
         assert offs == list(range(len(offs)))
         assert nxt[p] == len(offs)
+
+
+def test_files_get_strictly_increasing_modification_times(tmp_path):
+    """Spark reads files in mtime order, so a tie could replay them out of order."""
+    def mtime_ms(path):
+        return path.stat().st_mtime_ns // 1_000_000
+
+    msgs = list(_gen().messages(20))
+    write_kafka_shaped_files(msgs[:10], str(tmp_path), records_per_file=1, file_prefix="b")
+    first = sorted(tmp_path.glob("b-*.json"))
+    # Push the newest file ahead of the clock: a later call must still land after it.
+    ahead = mtime_ms(first[-1]) + 60_000
+    os.utime(first[-1], ns=(ahead * 1_000_000, ahead * 1_000_000))
+    write_kafka_shaped_files(msgs[10:], str(tmp_path), records_per_file=1, file_prefix="a")
+
+    times = [mtime_ms(f) for f in first + sorted(tmp_path.glob("a-*.json"))]
+    assert len(times) >= 20
+    assert all(earlier < later for earlier, later in zip(times, times[1:]))

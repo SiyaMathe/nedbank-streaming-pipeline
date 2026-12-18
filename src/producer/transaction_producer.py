@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import random
 import time
 import uuid
@@ -279,17 +280,26 @@ def write_kafka_shaped_files(
     (key, value, topic, partition, offset, timestamp). The Spark job reads
     these with the same code path it uses for a real broker, which lets the
     pipeline and its tests run without Docker. Returns the next offset per partition.
+
+    Spark's file source reads files in modification-time order (milliseconds).
+    Files written back to back can tie and be read out of order, which moves the
+    watermark early and drops events as late, so each file is stamped at least
+    1 ms after the newest one already in the directory.
     """
     out = Path(landing_dir)
     out.mkdir(parents=True, exist_ok=True)
     offsets = dict(start_offsets or {p: 0 for p in range(partitions)})
     buf: list[str] = []
     file_no = len(list(out.glob(f"{file_prefix}-*.json")))
+    newest_ms = max((f.stat().st_mtime_ns // 1_000_000 for f in out.glob("*.json")), default=0)
 
     def flush() -> None:
-        nonlocal buf, file_no
+        nonlocal buf, file_no, newest_ms
         if buf:
-            (out / f"{file_prefix}-{file_no:05d}.json").write_text("\n".join(buf) + "\n", encoding="utf-8")
+            path = out / f"{file_prefix}-{file_no:05d}.json"
+            path.write_text("\n".join(buf) + "\n", encoding="utf-8")
+            newest_ms = max(path.stat().st_mtime_ns // 1_000_000, newest_ms + 1)
+            os.utime(path, ns=(newest_ms * 1_000_000, newest_ms * 1_000_000))
             file_no += 1
             buf = []
 

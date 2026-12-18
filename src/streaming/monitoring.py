@@ -20,14 +20,20 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from pyspark.sql.streaming import StreamingQueryListener
+from pyspark.sql.streaming.listener import (
+    QueryIdleEvent,
+    QueryProgressEvent,
+    QueryStartedEvent,
+    QueryTerminatedEvent,
+    StreamingQueryListener,
+)
 
 logger = logging.getLogger("streaming.monitor")
 
 
-def _lag(sources) -> Optional[int]:
+def _lag(sources: Optional[Iterable[Any]]) -> Optional[int]:
     """Max ``offsetsBehindLatest`` across Kafka sources, if any reported it."""
-    lags = []
+    lags: list[int] = []
     for s in sources or []:
         metrics = getattr(s, "metrics", None) or {}
         if "maxOffsetsBehindLatest" in metrics:
@@ -84,10 +90,10 @@ class BatchMetricsListener(StreamingQueryListener):
         if metrics_path and "://" not in metrics_path:
             Path(metrics_path).parent.mkdir(parents=True, exist_ok=True)
 
-    def onQueryStarted(self, event) -> None:
+    def onQueryStarted(self, event: QueryStartedEvent) -> None:
         logger.info("query started: %s (%s)", event.name, event.id)
 
-    def onQueryProgress(self, event) -> None:
+    def onQueryProgress(self, event: QueryProgressEvent) -> None:
         m = BatchMetrics.from_progress(event.progress)
         with self._lock:
             self.records.append(m)
@@ -103,10 +109,10 @@ class BatchMetricsListener(StreamingQueryListener):
         if lag is not None and lag > self.lag_warning_threshold:
             logger.warning("[%s] consumer lag %s exceeds %s", m.query, lag, self.lag_warning_threshold)
 
-    def onQueryIdle(self, event) -> None:  # Spark 3.5+
+    def onQueryIdle(self, event: QueryIdleEvent) -> None:  # Spark 3.5+
         pass
 
-    def onQueryTerminated(self, event) -> None:
+    def onQueryTerminated(self, event: QueryTerminatedEvent) -> None:
         with self._lock:
             self.terminated.add(str(event.id))
         if event.exception:
@@ -114,7 +120,7 @@ class BatchMetricsListener(StreamingQueryListener):
         else:
             logger.info("query terminated: %s", event.id)
 
-    def wait_for_terminations(self, query_ids, timeout: float = 15.0) -> bool:
+    def wait_for_terminations(self, query_ids: Iterable[object], timeout: float = 15.0) -> bool:
         """
         Listener events arrive asynchronously over py4j. Before stopping Spark,
         wait until every query's termination event has been delivered, so the

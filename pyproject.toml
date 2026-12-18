@@ -17,6 +17,17 @@ filterwarnings = [
     "ignore::FutureWarning",
 ]
 
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+strict = true
+warn_unreachable = true
+
+[[tool.mypy.overrides]]
+# kafka-python ships no type information; it is only used by the producer.
+module = ["kafka", "kafka.*"]
+ignore_missing_imports = true
+
 [tool.coverage.run]
 source = ["src"]
 omit = ["src/producer/transaction_producer.py"]

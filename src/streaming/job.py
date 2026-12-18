@@ -18,10 +18,10 @@ from __future__ import annotations
 import argparse
 import logging
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql.streaming import StreamingQuery
+from pyspark.sql.streaming.query import StreamingQuery
 
 from src.streaming.cdc import AccountsCdcBatchWriter
 from src.streaming.config import KafkaSettings, LakePaths
@@ -75,7 +75,7 @@ def start_transaction_queries(
     raw: DataFrame,
     paths: LakePaths,
     dead_letter_sink: Optional[DeadLetterSink] = None,
-    trigger: Optional[dict] = None,
+    trigger: Optional[dict[str, Any]] = None,
     gold: bool = True,
 ) -> list[StreamingQuery]:
     trigger = trigger or {"processingTime": "10 seconds"}
@@ -105,7 +105,7 @@ def start_accounts_cdc_query(
     raw: DataFrame,
     paths: LakePaths,
     dead_letter_sink: Optional[DeadLetterSink] = None,
-    trigger: Optional[dict] = None,
+    trigger: Optional[dict[str, Any]] = None,
 ) -> StreamingQuery:
     trigger = trigger or {"processingTime": "10 seconds"}
     dead_letter_sink = dead_letter_sink or DeltaDeadLetterSink(paths.dead_letter)

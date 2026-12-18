@@ -38,9 +38,11 @@ import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
+
+Event = dict[str, Any]
 
 SCHEMA_VERSION = "2.0"
 DEFAULT_TOPIC = "sa.transactions.raw"
@@ -94,7 +96,7 @@ def generate_transaction(
     account_id: Optional[str] = None,
     force_fraud: bool = False,
     event_time: Optional[datetime] = None,
-) -> dict:
+) -> Event:
     """
     One new transaction in AUTHORISED state. About 2% are fraud candidates
     (high amounts, risky categories, foreign currency).
@@ -129,7 +131,7 @@ def generate_transaction(
     }
 
 
-def status_update(txn: dict, status: str, event_time: datetime) -> dict:
+def status_update(txn: Event, status: str, event_time: datetime) -> Event:
     """
     A later lifecycle event for an existing transaction (new event_id, same
     transaction_id). Its event time is strictly after the previous state's, at
@@ -183,14 +185,14 @@ class EventGenerator:
         seed: Optional[int] = None,
         start_time: Optional[datetime] = None,
         tick: timedelta = timedelta(milliseconds=50),
-    ):
+    ) -> None:
         self.chaos = chaos or ChaosConfig()
         self.rng = random.Random(seed)
         if seed is not None:
             random.seed(seed)
         self._clock = start_time
         self._tick = tick
-        self._open: list[dict] = []          # authorised, not yet settled/reversed
+        self._open: list[Event] = []          # authorised, not yet settled/reversed
         self._sent: list[tuple[str, str]] = []
         self._pending: list[tuple[str, str]] = []  # late messages waiting to be sent
         self.stats = {"new": 0, "updates": 0, "duplicates": 0, "late": 0, "malformed": 0}
@@ -201,7 +203,7 @@ class EventGenerator:
         self._clock += self._tick
         return self._clock
 
-    def _emit(self, event: dict) -> tuple[str, str]:
+    def _emit(self, event: Event) -> tuple[str, str]:
         msg = (event["account_id"], json.dumps(event))
         self._sent.append(msg)
         if len(self._sent) > 5000:
@@ -284,7 +286,7 @@ def write_kafka_shaped_files(
     buf: list[str] = []
     file_no = len(list(out.glob(f"{file_prefix}-*.json")))
 
-    def flush():
+    def flush() -> None:
         nonlocal buf, file_no
         if buf:
             (out / f"{file_prefix}-{file_no:05d}.json").write_text("\n".join(buf) + "\n", encoding="utf-8")
@@ -326,7 +328,7 @@ def send_to_kafka(messages: Iterable[tuple[str, str]], bootstrap_servers: str, t
     return n
 
 
-def produce_to_kafka(topic: str, bootstrap_servers: str, rate_per_second: int, chaos: ChaosConfig):
+def produce_to_kafka(topic: str, bootstrap_servers: str, rate_per_second: int, chaos: ChaosConfig) -> None:
     """Continuously publish events at roughly ``rate_per_second`` until Ctrl+C."""
     from kafka import KafkaProducer
 

@@ -8,7 +8,7 @@ runs the same records through both and asserts identical fraud scores.
 """
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from src.fraud_rules import (
     FRAUD_SCORE_WEIGHTS,
@@ -20,14 +20,17 @@ from src.fraud_rules import (
 )
 
 
-def _amt(r: dict) -> float:
+Record = dict[str, Any]
+
+
+def _amt(r: Record) -> float:
     try:
         return float(r.get("amount", 0) or 0)
     except (ValueError, TypeError):
         return 0.0
 
 
-FRAUD_RULES = {
+FRAUD_RULES: dict[str, Callable[[Record], bool]] = {
     "high_amount_zar": lambda r: r.get("currency") == "ZAR" and _amt(r) > HIGH_AMOUNT_ZAR_THRESHOLD,
     "high_risk_category": lambda r: r.get("merchant_category") in HIGH_RISK_CATEGORIES,
     "foreign_currency": lambda r: r.get("currency") not in {"ZAR", None},
@@ -37,7 +40,7 @@ FRAUD_RULES = {
 }
 
 
-def compute_fraud_features(record: dict) -> dict:
+def compute_fraud_features(record: Record) -> Record:
     """Rule flags plus the weighted composite score."""
     flags = {rule: fn(record) for rule, fn in FRAUD_RULES.items()}
     fraud_score = round(
@@ -51,7 +54,7 @@ def compute_fraud_features(record: dict) -> dict:
     }
 
 
-def transform_record(raw: dict, pipeline_run_id: str = "local") -> Optional[dict]:
+def transform_record(raw: Record, pipeline_run_id: str = "local") -> Optional[Record]:
     """
     Validate and enrich one raw event. Returns None when the record would be
     dead-lettered by the streaming pipeline.
